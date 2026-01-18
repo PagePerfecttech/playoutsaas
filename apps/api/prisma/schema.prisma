@@ -1,0 +1,1263 @@
+// PLayout Database Schema
+// Cloud TV Broadcasting Platform
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================
+// AUTHENTICATION & USERS
+// ==========================================
+
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  passwordHash  String   @map("password_hash")
+  name          String?
+  phone         String?
+  avatar        String?
+  role          UserRole @default(USER)
+  
+  // Organization relationship
+  organizationId String?       @map("organization_id")
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+  
+  // Email verification
+  emailVerified Boolean  @default(false) @map("email_verified")
+  verifyToken   String?  @map("verify_token")
+  
+  // Password reset
+  resetToken       String?   @map("reset_token")
+  resetTokenExpiry DateTime? @map("reset_token_expiry")
+  
+  // Timestamps
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  lastLoginAt DateTime? @map("last_login_at")
+  
+  // Relations
+  sessions      Session[]
+  activityLogs  ActivityLog[]
+  auditLogs     AuditLog[]
+  
+  @@map("users")
+}
+
+enum UserRole {
+  ADMIN
+  OWNER
+  MANAGER
+  USER
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  userId       String   @map("user_id")
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  refreshToken String   @unique @map("refresh_token")
+  userAgent    String?  @map("user_agent")
+  ipAddress    String?  @map("ip_address")
+  
+  expiresAt    DateTime @map("expires_at")
+  createdAt    DateTime @default(now()) @map("created_at")
+  
+  @@map("sessions")
+}
+
+// ==========================================
+// ORGANIZATION & BILLING
+// ==========================================
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  logo      String?
+  
+  // Billing
+  plan          Plan     @default(STARTER)
+  planExpiresAt DateTime? @map("plan_expires_at")
+  
+  // Limits based on plan
+  maxChannels   Int @default(1) @map("max_channels")
+  maxStorage    BigInt @default(53687091200) @map("max_storage")
+  maxViewers    Int @default(1000) @map("max_viewers")
+  
+  // Usage tracking
+  storageUsed   BigInt @default(0) @map("storage_used")
+  
+  // Timestamps
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  
+  // Relations
+  users        User[]
+  channels     Channel[]
+  mediaAssets  MediaAsset[]
+  playlists    Playlist[]
+  subscriptions Subscription[]
+  invoices     Invoice[]
+  
+  @@map("organizations")
+}
+
+enum Plan {
+  FREE
+  STARTER
+  PRO
+  BUSINESS
+  ENTERPRISE
+}
+
+model Subscription {
+  id             String   @id @default(cuid())
+  organizationId String   @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  
+  plan           Plan
+  status         SubscriptionStatus @default(ACTIVE)
+  
+  phonePeSubscriptionId String? @unique @map("phonepe_subscription_id")
+  
+  currentPeriodStart DateTime @map("current_period_start")
+  currentPeriodEnd   DateTime @map("current_period_end")
+  
+  amount      Int
+  currency    String @default("INR")
+  
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  cancelledAt DateTime? @map("cancelled_at")
+  
+  @@map("subscriptions")
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  CANCELLED
+  PAST_DUE
+  PAUSED
+  TRIAL
+}
+
+model Invoice {
+  id             String   @id @default(cuid())
+  organizationId String   @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  
+  amount         Int
+  currency       String @default("INR")
+  status         InvoiceStatus @default(PENDING)
+  
+  phonePeTransactionId String? @unique @map("phonepe_transaction_id")
+  phonePePaymentId     String? @map("phonepe_payment_id")
+  
+  invoiceNumber  String @unique @map("invoice_number")
+  description    String?
+  
+  dueDate        DateTime @map("due_date")
+  paidAt         DateTime? @map("paid_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+  
+  @@map("invoices")
+}
+
+enum InvoiceStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+// ==========================================
+// CHANNELS
+// ==========================================
+
+model Channel {
+  id             String   @id @default(cuid())
+  organizationId String   @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  
+  name           String
+  slug           String
+  description    String?
+  thumbnail      String?
+  
+  streamKey      String   @unique @map("stream_key") @default(cuid())
+  outputUrl      String?  @map("output_url")
+  hlsUrl         String?  @map("hls_url")
+  
+  status         ChannelStatus @default(IDLE)
+  isPublic       Boolean  @default(false) @map("is_public")
+  
+  settings       Json     @default("{}")
+  loop           Boolean  @default(false)
+  
+  fallbackAssetId String? @map("fallback_asset_id")
+  fallbackAsset   MediaAsset? @relation("FallbackAsset", fields: [fallbackAssetId], references: [id])
+  
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+  lastLiveAt     DateTime? @map("last_live_at")
+  
+  scheduleItems  ScheduleItem[]
+  overlays       Overlay[]
+  workers        Worker[]
+  streamLogs     StreamLog[]
+  analytics      ChannelAnalytics[]
+  
+  @@unique([organizationId, slug])
+  @@map("channels")
+}
+
+enum ChannelStatus {
+  IDLE
+  STARTING
+  LIVE
+  STOPPING
+  ERROR
+}
+
+// ==========================================
+// MEDIA LIBRARY
+// ==========================================
+
+model MediaAsset {
+  id             String   @id @default(cuid())
+  organizationId String   @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  
+  name           String
+  originalName   String   @map("original_name")
+  type           MediaType
+  mimeType       String   @map("mime_type")
+  
+  storageKey     String   @unique @map("storage_key")
+  size           BigInt
+  
+  duration       Int?
+  width          Int?
+  height         Int?
+  fps            Float?
+  bitrate        Int?
+  codec          String?
+  
+  thumbnailUrl   String?  @map("thumbnail_url")
+  thumbnailKey   String?  @map("thumbnail_key")
+  
+  status         AssetStatus @default(PROCESSING)
+  processingError String?  @map("processing_error")
+  
+  metadata       Json     @default("{}")
+  tags           String[] @default([])
+  
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+  
+  scheduleItems  ScheduleItem[]
+  playlistItems  PlaylistItem[]
+  channelFallbacks Channel[] @relation("FallbackAsset")
+  
+  @@map("media_assets")
+}
+
+enum MediaType {
+  VIDEO
+  AUDIO
+  IMAGE
+}
+
+enum AssetStatus {
+  UPLOADING
+  PROCESSING
+  READY
+  ERROR
+}
+
+// ==========================================
+// SCHEDULING
+// ==========================================
+
+model ScheduleItem {
+  id          String   @id @default(cuid())
+  channelId   String   @map("channel_id")
+  channel     Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  
+  assetId     String   @map("asset_id")
+  asset       MediaAsset @relation(fields: [assetId], references: [id])
+  
+  startTime   DateTime @map("start_time")
+  endTime     DateTime @map("end_time")
+  
+  title       String?
+  loop        Boolean  @default(false)
+  
+  order       Int      @default(0)
+  
+  status      ScheduleStatus @default(SCHEDULED)
+  playedAt    DateTime? @map("played_at")
+  
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  
+  @@index([channelId, startTime])
+  @@map("schedule_items")
+}
+
+enum ScheduleStatus {
+  SCHEDULED
+  PLAYING
+  COMPLETED
+  SKIPPED
+}
+
+// ==========================================
+// PLAYLISTS
+// ==========================================
+
+model Playlist {
+  id             String   @id @default(cuid())
+  organizationId String   @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  
+  name           String
+  description    String?
+  
+  totalDuration  Int      @default(0) @map("total_duration") // seconds
+  loop           Boolean  @default(false)
+  
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+  
+  items          PlaylistItem[]
+  
+  @@index([organizationId])
+  @@map("playlists")
+}
+
+model PlaylistItem {
+  id          String   @id @default(cuid())
+  playlistId  String   @map("playlist_id")
+  playlist    Playlist @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+  
+  assetId     String   @map("asset_id")
+  asset       MediaAsset @relation(fields: [assetId], references: [id])
+  
+  order       Int      @default(0)
+  duration    Int?     // Override asset duration if needed
+  
+  createdAt   DateTime @default(now()) @map("created_at")
+  
+  @@index([playlistId, order])
+  @@map("playlist_items")
+}
+
+// ==========================================
+// OVERLAYS & GRAPHICS
+// ==========================================
+
+model Overlay {
+  id          String   @id @default(cuid())
+  channelId   String   @map("channel_id")
+  channel     Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  
+  name        String
+  type        OverlayType
+  
+  content     Json
+  
+  position    Json     @default("{\"x\": 0, \"y\": 0}")
+  size        Json     @default("{\"width\": 100, \"height\": 100}")
+  style       Json     @default("{}")
+  
+  isActive    Boolean  @default(false) @map("is_active")
+  opacity     Float    @default(1.0)
+  zIndex      Int      @default(0) @map("z_index")
+  
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  
+  @@map("overlays")
+}
+
+enum OverlayType {
+  LOGO
+  TEXT
+  TICKER
+  LOWER_THIRD
+  CLOCK
+  CUSTOM
+}
+
+// ==========================================
+// PLAYOUT WORKERS
+// ==========================================
+
+model Worker {
+  id          String   @id @default(cuid())
+  channelId   String   @unique @map("channel_id")
+  channel     Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  
+  podName     String?  @map("pod_name")
+  containerId String?  @map("container_id")
+  
+  status      WorkerStatus @default(STOPPED)
+  health      Json     @default("{}")
+  
+  cpuUsage    Float?   @map("cpu_usage")
+  memoryUsage Float?   @map("memory_usage")
+  
+  lastHeartbeat DateTime? @map("last_heartbeat")
+  
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  
+  @@map("workers")
+}
+
+enum WorkerStatus {
+  STOPPED
+  STARTING
+  RUNNING
+  STOPPING
+  ERROR
+  CRASHED
+}
+
+// ==========================================
+// ANALYTICS & LOGGING
+// ==========================================
+
+model StreamLog {
+  id          String   @id @default(cuid())
+  channelId   String   @map("channel_id")
+  channel     Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  
+  eventType   StreamEventType @map("event_type")
+  data        Json     @default("{}")
+  
+  createdAt   DateTime @default(now()) @map("created_at")
+  
+  @@index([channelId, createdAt])
+  @@map("stream_logs")
+}
+
+enum StreamEventType {
+  START
+  STOP
+  ERROR
+  SCHEDULE_CHANGE
+  OVERLAY_CHANGE
+  FALLBACK_TRIGGERED
+  HEALTH_CHECK
+}
+
+model ChannelAnalytics {
+  id          String   @id @default(cuid())
+  channelId   String   @map("channel_id")
+  channel     Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  
+  timestamp   DateTime
+  
+  peakViewers     Int @default(0) @map("peak_viewers")
+  averageViewers  Int @default(0) @map("average_viewers")
+  uniqueViewers   Int @default(0) @map("unique_viewers")
+  
+  uptimeSeconds   Int @default(0) @map("uptime_seconds")
+  errorCount      Int @default(0) @map("error_count")
+  
+  bandwidthUsed   BigInt @default(0) @map("bandwidth_used")
+  
+  @@unique([channelId, timestamp])
+  @@index([channelId, timestamp])
+  @@map("channel_analytics")
+}
+
+model ActivityLog {
+  id          String   @id @default(cuid())
+  userId      String   @map("user_id")
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  action      String
+  entityType  String?  @map("entity_type")
+  entityId    String?  @map("entity_id")
+  metadata    Json     @default("{}")
+  
+  ipAddress   String?  @map("ip_address")
+  userAgent   String?  @map("user_agent")
+  
+  createdAt   DateTime @default(now()) @map("created_at")
+  
+  @@index([userId, createdAt])
+  @@map("activity_logs")
+}
+
+// ==========================================
+// ADMIN MEDIA BASE (Platform Shared Assets)
+// ==========================================
+
+model AdminAsset {
+  id            String   @id @default(cuid())
+  
+  // Basic Info
+  title         String
+  description   String?
+  category      AdminAssetCategory
+  type          MediaType
+  
+  // Storage
+  storageKey    String   @unique @map("storage_key")
+  mimeType      String   @map("mime_type")
+  size          BigInt
+  
+  // Media Properties
+  duration      Int?
+  width         Int?
+  height        Int?
+  fps           Float?
+  bitrate       Int?
+  codec         String?
+  
+  thumbnailUrl  String?  @map("thumbnail_url")
+  thumbnailKey  String?  @map("thumbnail_key")
+  
+  // Versioning
+  version       Int      @default(1)
+  latestVersion Boolean  @default(true) @map("latest_version")
+  parentId      String?  @map("parent_id")
+  parent        AdminAsset?  @relation("AssetVersions", fields: [parentId], references: [id])
+  versions      AdminAsset[] @relation("AssetVersions")
+  
+  // Publishing
+  status        AdminAssetStatus @default(DRAFT)
+  publishedAt   DateTime? @map("published_at")
+  deprecatedAt  DateTime? @map("deprecated_at")
+  
+  // Access Control
+  visibilityPlan Plan     @default(FREE) @map("visibility_plan")
+  licenseType    LicenseType @default(INTERNAL)
+  licenseInfo    String?   @map("license_info")
+  
+  // Metadata
+  language      String?
+  tags          String[] @default([])
+  metadata      Json     @default("{}")
+  
+  // Timestamps
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+  
+  // Relations
+  usages        AdminAssetUsage[]
+  
+  @@index([category, status])
+  @@index([visibilityPlan, status])
+  @@map("admin_assets")
+}
+
+enum AdminAssetCategory {
+  COUNTDOWN
+  FILLER
+  EMERGENCY
+  FESTIVAL
+  MUSIC
+  BACKGROUND
+  SLATE
+  BUMPER
+  TRANSITION
+  NEWS
+  PROMO
+}
+
+enum AdminAssetStatus {
+  DRAFT
+  PUBLISHED
+  DEPRECATED
+  ARCHIVED
+}
+
+enum LicenseType {
+  INTERNAL      // Platform-owned
+  ROYALTY_FREE  // Third-party royalty free
+  LICENSED      // Specific license required
+  ATTRIBUTION   // Attribution required
+}
+
+// Track which channels use which admin assets
+model AdminAssetUsage {
+  id           String   @id @default(cuid())
+  adminAssetId String   @map("admin_asset_id")
+  adminAsset   AdminAsset @relation(fields: [adminAssetId], references: [id], onDelete: Cascade)
+  
+  channelId    String   @map("channel_id")
+  usageType    AdminAssetUsageType @map("usage_type")
+  
+  firstUsedAt  DateTime @default(now()) @map("first_used_at")
+  lastUsedAt   DateTime @default(now()) @map("last_used_at")
+  useCount     Int      @default(1) @map("use_count")
+  
+  @@unique([adminAssetId, channelId, usageType])
+  @@index([channelId])
+  @@map("admin_asset_usages")
+}
+
+enum AdminAssetUsageType {
+  SCHEDULE
+  FILLER
+  EMERGENCY_SLATE
+  PLAYLIST
+}
+
+// ==========================================
+// AUDIT & WEBHOOKS
+// ==========================================
+
+model AuditLog {
+  id            String   @id @default(cuid())
+  
+  action        String
+  entityType    String   @map("entity_type")
+  entityId      String   @map("entity_id")
+  
+  userId        String   @map("user_id")
+  user          User     @relation(fields: [userId], references: [id])
+  
+  previousState Json?    @map("previous_state")
+  newState      Json?    @map("new_state")
+  diff          Json?
+  
+  ipAddress     String   @default("") @map("ip_address")
+  userAgent     String   @default("") @map("user_agent")
+  
+  createdAt     DateTime @default(now()) @map("created_at")
+  
+  @@index([entityType, entityId])
+  @@index([userId, createdAt])
+  @@map("audit_logs")
+}
+
+model Webhook {
+  id             String   @id @default(cuid())
+  organizationId String   @map("organization_id")
+  
+  url            String
+  secret         String
+  events         String[] @default([])
+  active         Boolean  @default(true)
+  
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+  
+  deliveries     WebhookDelivery[]
+  
+  @@index([organizationId])
+  @@map("webhooks")
+}
+
+model WebhookDelivery {
+  id          String   @id @default(cuid())
+  webhookId   String   @map("webhook_id")
+  webhook     Webhook  @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+  
+  event       String
+  payload     Json
+  
+  statusCode  Int      @default(0) @map("status_code")
+  success     Boolean  @default(false)
+  error       String?
+  
+  deliveredAt DateTime @default(now()) @map("delivered_at")
+  
+  @@index([webhookId, deliveredAt])
+  @@map("webhook_deliveries")
+}
+
+// ==========================================
+// ALERTING SYSTEM
+// ==========================================
+
+model AlertRule {
+  id              String   @id @default(cuid())
+  organizationId  String   @map("organization_id")
+  
+  name            String
+  description     String?
+  type            String   // buffer_health, stream_status, cpu_usage, etc.
+  condition       Json     // { operator: "gt", value: 90 }
+  threshold       Float?
+  severity        AlertSeverity @default(WARNING)
+  
+  channels        String[] @default([]) // channel IDs to monitor, empty = all
+  enabled         Boolean  @default(true)
+  
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  
+  alerts          Alert[]
+  
+  @@index([organizationId, enabled])
+  @@map("alert_rules")
+}
+
+enum AlertSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+model AlertDestination {
+  id              String   @id @default(cuid())
+  organizationId  String   @map("organization_id")
+  
+  type            String   // slack, pagerduty, email, webhook, sms
+  name            String
+  config          Json     // channel-specific config
+  
+  enabled         Boolean  @default(true)
+  minSeverity     AlertSeverity @default(WARNING) @map("min_severity")
+  
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  
+  @@index([organizationId])
+  @@map("alert_destinations")
+}
+
+model Alert {
+  id              String   @id @default(cuid())
+  ruleId          String   @map("rule_id")
+  rule            AlertRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  
+  channelId       String?  @map("channel_id")
+  severity        AlertSeverity
+  title           String
+  message         String
+  
+  status          AlertStatus @default(FIRING)
+  
+  firedAt         DateTime @default(now()) @map("fired_at")
+  acknowledgedAt  DateTime? @map("acknowledged_at")
+  acknowledgedBy  String?   @map("acknowledged_by")
+  resolvedAt      DateTime? @map("resolved_at")
+  
+  @@index([ruleId, status])
+  @@index([channelId, firedAt])
+  @@map("alerts")
+}
+
+enum AlertStatus {
+  FIRING
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+// ==========================================
+// SCTE-35 / AD BREAKS
+// ==========================================
+
+model AdBreak {
+  id              String   @id @default(cuid())
+  channelId       String   @map("channel_id")
+  
+  name            String?
+  scheduledAt     DateTime @map("scheduled_at")
+  duration        Int      // seconds
+  
+  spliceEventId   String?  @map("splice_event_id")
+  type            AdBreakType @default(SCHEDULED)
+  status          AdBreakStatus @default(SCHEDULED)
+  
+  autoReturn      Boolean  @default(true) @map("auto_return")
+  preRoll         Int      @default(5) @map("pre_roll") // seconds
+  
+  triggeredAt     DateTime? @map("triggered_at")
+  completedAt     DateTime? @map("completed_at")
+  
+  createdAt       DateTime @default(now()) @map("created_at")
+  
+  @@index([channelId, scheduledAt])
+  @@index([channelId, status])
+  @@map("ad_breaks")
+}
+
+enum AdBreakType {
+  SCHEDULED
+  MANUAL
+  SSAI
+}
+
+enum AdBreakStatus {
+  SCHEDULED
+  ACTIVE
+  COMPLETED
+  CANCELLED
+  FAILED
+}
+
+// ==========================================
+// CHANNEL OUTPUTS
+// ==========================================
+
+model ChannelOutput {
+  id              String   @id @default(cuid())
+  channelId       String   @map("channel_id")
+  
+  type            OutputType
+  name            String
+  url             String
+  streamKey       String?  @map("stream_key")
+  
+  enabled         Boolean  @default(true)
+  status          OutputStatus @default(IDLE)
+  
+  // Type-specific settings
+  settings        Json     @default("{}")
+  
+  // ABR settings for HLS
+  abrEnabled      Boolean  @default(false) @map("abr_enabled")
+  abrLadder       Json?    @map("abr_ladder") // [{resolution, bitrate, framerate}]
+  
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  
+  @@index([channelId, enabled])
+  @@map("channel_outputs")
+}
+
+enum OutputType {
+  RTMP
+  SRT
+  UDP
+  HLS
+  RIST
+}
+
+enum OutputStatus {
+  IDLE
+  CONNECTING
+  STREAMING
+  ERROR
+  RECONNECTING
+}
+
+// ==========================================
+// LIVE OVERRIDE
+// ==========================================
+
+model LiveOverride {
+  id              String   @id @default(cuid())
+  channelId       String   @unique @map("channel_id")
+  
+  isActive        Boolean  @default(false) @map("is_active")
+  type            LiveOverrideType?
+  
+  sourceUrl       String?  @map("source_url")
+  slateAssetId    String?  @map("slate_asset_id")
+  
+  startedAt       DateTime? @map("started_at")
+  scheduledReturn DateTime? @map("scheduled_return")
+  
+  operatorId      String?  @map("operator_id")
+  reason          String?
+  
+  // Playback state
+  isPaused        Boolean  @default(false) @map("is_paused")
+  
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  
+  @@map("live_overrides")
+}
+
+enum LiveOverrideType {
+  LIVE_FEED
+  EMERGENCY_SLATE
+  MANUAL_ASSET
+}
+
+// ==========================================
+// RECURRING SCHEDULES
+// ==========================================
+
+model RecurringSchedule {
+  id              String   @id @default(cuid())
+  channelId       String   @map("channel_id")
+  
+  name            String
+  type            RecurringType
+  timezone        String   @default("UTC")
+  
+  startDate       DateTime? @map("start_date")
+  endDate         DateTime? @map("end_date")
+  daysOfWeek      Int[]    @default([]) @map("days_of_week") // 0-6 for Sun-Sat
+  
+  isActive        Boolean  @default(true) @map("is_active")
+  lastApplied     DateTime? @map("last_applied")
+  
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  
+  slots           RecurringSlot[]
+  
+  @@index([channelId, isActive])
+  @@map("recurring_schedules")
+}
+
+enum RecurringType {
+  DAILY
+  WEEKLY
+  CUSTOM
+}
+
+model RecurringSlot {
+  id              String   @id @default(cuid())
+  scheduleId      String   @map("schedule_id")
+  schedule        RecurringSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  
+  startTime       String   @map("start_time") // HH:MM format
+  endTime         String   @map("end_time")
+  
+  assetId         String?  @map("asset_id")
+  playlistId      String?  @map("playlist_id")
+  title           String?
+  
+  loop            Boolean  @default(false)
+  priority        Int      @default(0)
+  
+  @@map("recurring_slots")
+}
+
+// ==========================================
+// CAPTIONS & SUBTITLES
+// ==========================================
+
+model CaptionTrack {
+  id              String   @id @default(cuid())
+  assetId         String   @map("asset_id")
+  
+  language        String   // ISO 639-1 code
+  label           String   // Display label
+  format          CaptionFormat
+  
+  isDefault       Boolean  @default(false) @map("is_default")
+  
+  storageKey      String?  @map("storage_key") // S3 key for file
+  
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  
+  cues            CaptionCue[]
+  
+  @@unique([assetId, language])
+  @@map("caption_tracks")
+}
+
+enum CaptionFormat {
+  SRT
+  VTT
+  TTML
+  CEA608
+  CEA708
+}
+
+model CaptionCue {
+  id              String   @id @default(cuid())
+  trackId         String   @map("track_id")
+  track           CaptionTrack @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  
+  startTime       Float    @map("start_time") // seconds
+  endTime         Float    @map("end_time")
+  text            String
+  
+  position        Json?    // { x, y, align }
+  style           Json?    // { color, bg, size }
+  
+  @@index([trackId])
+  @@map("caption_cues")
+}
+
+// ==========================================
+// AUDIO TRACKS
+// ==========================================
+
+model AudioTrack {
+  id              String   @id @default(cuid())
+  assetId         String   @map("asset_id")
+  
+  language        String   // ISO 639-1 code
+  label           String
+  type            AudioTrackType
+  
+  isDefault       Boolean  @default(false) @map("is_default")
+  
+  channels        Int      @default(2)
+  sampleRate      Int?     @map("sample_rate")
+  bitrate         Int?
+  codec           String?
+  
+  storageKey      String?  @map("storage_key")
+  
+  createdAt       DateTime @default(now()) @map("created_at")
+  
+  @@unique([assetId, language, type])
+  @@map("audio_tracks")
+}
+
+enum AudioTrackType {
+  MAIN
+  DUB
+  COMMENTARY
+  DESCRIPTION
+  MUSIC
+  EFFECTS
+}
+
+// ==========================================
+// SSAI (Server-Side Ad Insertion)
+// ==========================================
+
+model SSAIConfig {
+  id                  String   @id @default(cuid())
+  channelId           String   @unique @map("channel_id")
+  
+  enabled             Boolean  @default(false)
+  provider            SSAIProvider @default(CUSTOM)
+  
+  adDecisionServerUrl String?  @map("ad_decision_server_url")
+  adInsertionUrl      String?  @map("ad_insertion_url")
+  slateUrl            String?  @map("slate_url")
+  
+  // AWS MediaTailor specific
+  contentSourceId     String?  @map("content_source_id")
+  videoContentSourceId String? @map("video_content_source_id")
+  
+  vastVersion         String   @default("4.0") @map("vast_version")
+  vmapEnabled         Boolean  @default(false) @map("vmap_enabled")
+  maxAdPodDuration    Int      @default(180) @map("max_ad_pod_duration")
+  defaultAdDuration   Int      @default(30) @map("default_ad_duration")
+  
+  customParams        Json     @default("{}") @map("custom_params")
+  
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+  
+  logs                AdInsertionLog[]
+  
+  @@map("ssai_configs")
+}
+
+enum SSAIProvider {
+  CUSTOM
+  AWS_MEDIATAILOR
+  GOOGLE_DAI
+  HARMONIC
+  EDGECAST
+}
+
+model AdInsertionLog {
+  id              String   @id @default(cuid())
+  configId        String   @map("config_id")
+  config          SSAIConfig @relation(fields: [configId], references: [id], onDelete: Cascade)
+  
+  event           String   // ad_request, ad_start, ad_complete, ad_error
+  data            Json
+  
+  sessionId       String?  @map("session_id")
+  adId            String?  @map("ad_id")
+  
+  timestamp       DateTime @default(now())
+  
+  @@index([configId, timestamp])
+  @@index([sessionId])
+  @@map("ad_insertion_logs")
+}
+
+// ==========================================
+// SSO (Single Sign-On)
+// ==========================================
+
+model SSOConfig {
+  id              String   @id @default(cuid())
+  organizationId  String   @unique @map("organization_id")
+  
+  enabled         Boolean  @default(false)
+  provider        SSOProvider
+  
+  // SAML config
+  samlEntityId    String?  @map("saml_entity_id")
+  samlSsoUrl      String?  @map("saml_sso_url")
+  samlCertificate String?  @map("saml_certificate") @db.Text
+  
+  // OIDC config
+  oidcIssuer      String?  @map("oidc_issuer")
+  oidcClientId    String?  @map("oidc_client_id")
+  oidcClientSecret String? @map("oidc_client_secret")
+  oidcScopes      String[] @default(["openid", "profile", "email"]) @map("oidc_scopes")
+  
+  autoProvision   Boolean  @default(true) @map("auto_provision")
+  defaultRole     UserRole @default(USER) @map("default_role")
+  allowedDomains  String[] @default([]) @map("allowed_domains")
+  jitProvisioning Boolean  @default(true) @map("jit_provisioning")
+  
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  
+  @@map("sso_configs")
+}
+
+enum SSOProvider {
+  SAML
+  OIDC
+  GOOGLE
+  MICROSOFT
+  OKTA
+  AUTH0
+}
+
+// ==========================================
+// ROBOT VIEWER (Automated Monitoring)
+// ==========================================
+
+model RobotViewerConfig {
+  id              String   @id @default(cuid())
+  channelId       String   @unique @map("channel_id")
+  
+  enabled         Boolean  @default(true)
+  interval        Int      @default(30) // seconds
+  
+  // Which checks to run
+  checks          Json     @default("{\"videoPlayback\":true,\"audioLevel\":true,\"freezeDetection\":true,\"blackFrameDetection\":true,\"silenceDetection\":true}")
+  
+  // Thresholds
+  thresholds      Json     @default("{\"maxFreezeSeconds\":5,\"maxBlackSeconds\":3,\"minAudioLevel\":-60,\"maxSilenceSeconds\":10}")
+  
+  alertOnFailure  Boolean  @default(true) @map("alert_on_failure")
+  
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  
+  @@map("robot_viewer_configs")
+}
+
+model RobotViewerCheck {
+  id              String   @id @default(cuid())
+  channelId       String   @map("channel_id")
+  
+  timestamp       DateTime @default(now())
+  duration        Int      // ms
+  
+  overallStatus   String   // healthy, warning, error
+  
+  checkResults    Json     // { video: pass, audio: pass, ... }
+  metrics         Json     // { bitrate, framerate, audioLevel, ... }
+  
+  issues          Json?    // [{ type, severity, message }]
+  
+  @@index([channelId, timestamp])
+  @@map("robot_viewer_checks")
+}
+
+// ==========================================
+// HTML5 OVERLAYS
+// ==========================================
+
+model HTML5Overlay {
+  id              String   @id @default(cuid())
+  channelId       String   @map("channel_id")
+  
+  name            String
+  description     String?
+  
+  contentType     HTML5ContentType @default(INLINE) @map("content_type")
+  
+  // Inline content
+  html            String?  @db.Text
+  css             String?  @db.Text
+  js              String?  @db.Text
+  
+  // External URL
+  url             String?
+  
+  // Template reference
+  templateId      String?  @map("template_id")
+  
+  // Layout
+  layout          Json     @default("{\"x\":0,\"y\":0,\"width\":100,\"height\":100,\"zIndex\":100}")
+  
+  // Rendering settings
+  rendering       Json     @default("{\"width\":1920,\"height\":1080,\"transparent\":true,\"framerate\":30}")
+  
+  // Data binding
+  dataBinding     Json     @default("{\"enabled\":false}")
+  
+  isActive        Boolean  @default(false) @map("is_active")
+  
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  
+  @@index([channelId, isActive])
+  @@map("html5_overlays")
+}
+
+enum HTML5ContentType {
+  INLINE
+  URL
+  TEMPLATE
+}
+
+// ==========================================
+// DISASTER RECOVERY (Config-based, optional DB)
+// ==========================================
+
+model FailoverPolicy {
+  id              String   @id @default(cuid())
+  organizationId  String   @unique @map("organization_id")
+  
+  enabled         Boolean  @default(false)
+  mode            FailoverMode @default(MANUAL)
+  
+  primaryRegion   String   @map("primary_region")
+  failoverRegions String[] @default([]) @map("failover_regions")
+  
+  healthCheckInterval Int  @default(30) @map("health_check_interval") // seconds
+  failoverThreshold   Int  @default(3) @map("failover_threshold") // failures
+  cooldownPeriod      Int  @default(300) @map("cooldown_period") // seconds
+  
+  lastFailover    DateTime? @map("last_failover")
+  lastFailback    DateTime? @map("last_failback")
+  
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  
+  @@map("failover_policies")
+}
+
+enum FailoverMode {
+  AUTOMATIC
+  MANUAL
+  SCHEDULED
+}
+
+model WorkerCommand {
+  id        String   @id @default(cuid())
+  workerId  String   @map("worker_id")
+  channelId String?  @map("channel_id")
+  type      String   // SCTE, FAILOVER, STOP, RESTART, PROBE
+  payload   Json     @default("{}")
+  status    String   @default("PENDING") // PENDING, PROCESSED, FAILED
+  result    Json?
+  
+  createdAt   DateTime @default(now()) @map("created_at")
+  processedAt DateTime? @map("processed_at")
+  
+  @@index([workerId, status])
+  @@map("worker_commands")
+}
+

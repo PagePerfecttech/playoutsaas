@@ -1,0 +1,29 @@
+import path from 'node:path';
+import { defineConfig } from 'prisma/config';
+import dotenv from 'dotenv';
+
+// Load environment variables
+dotenv.config();
+
+// Neon Database configuration for Prisma v7
+export default defineConfig({
+  earlyAccess: true,
+  schema: path.join(__dirname, 'prisma', 'schema.prisma'),
+
+  // Database URL for migrations and db push
+  datasource: {
+    url: process.env.DATABASE_URL!,
+  },
+
+  migrate: {
+    adapter: async () => {
+      const { neonAdapter } = await import('@prisma/adapter-neon');
+      const { neon } = await import('@neondatabase/serverless');
+
+      const connectionString = process.env.DATABASE_URL!;
+      const pool = neon(connectionString);
+
+      return neonAdapter(pool);
+    },
+  },
+});
