@@ -6,6 +6,7 @@ package ffmpeg
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os/exec"
@@ -440,10 +441,63 @@ func (m *Manager) Probe(filePath string) (*MediaInfo, error) {
 	}
 
 	// Parse JSON output
-	info := &MediaInfo{Raw: string(output)}
-	// TODO: Parse JSON into struct
+	var probeOutput FFProbeOutput
+	if err := json.Unmarshal(output, &probeOutput); err != nil {
+		return nil, fmt.Errorf("failed to parse ffprobe output: %w", err)
+	}
+
+	info := &MediaInfo{}
+
+	// Populate from format info
+	if duration, err := strconv.ParseFloat(probeOutput.Format.Duration, 64); err == nil {
+		info.Duration = duration
+	}
+	if bitrate, err := strconv.ParseInt(probeOutput.Format.Bitrate, 10, 64); err == nil {
+		info.Bitrate = bitrate
+	}
+
+	// Populate from stream info
+	for _, stream := range probeOutput.Streams {
+		if stream.CodecType == "video" {
+			info.Width = stream.Width
+			info.Height = stream.Height
+			info.VideoCodec = stream.CodecName
+
+			// Parse FPS (e.g., "25/1")
+			if parts := strings.Split(stream.AvgFrameRate, "/"); len(parts) == 2 {
+				if num, err := strconv.ParseFloat(parts[0], 64); err == nil {
+					if den, err := strconv.ParseFloat(parts[1], 64); err == nil && den != 0 {
+						info.FPS = num / den
+					}
+				}
+			}
+		} else if stream.CodecType == "audio" {
+			info.AudioCodec = stream.CodecName
+		}
+	}
 
 	return info, nil
+}
+
+// FFProbeOutput holds the top-level JSON output from ffprobe
+type FFProbeOutput struct {
+	Format  FFProbeFormat   `json:"format"`
+	Streams []FFProbeStream `json:"streams"`
+}
+
+// FFProbeFormat holds format information
+type FFProbeFormat struct {
+	Duration string `json:"duration"`
+	Bitrate  string `json:"bit_rate"`
+}
+
+// FFProbeStream holds stream information
+type FFProbeStream struct {
+	CodecType string `json:"codec_type"`
+	CodecName string `json:"codec_name"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
+	AvgFrameRate string `json:"avg_frame_rate"`
 }
 
 // MediaInfo holds probe results
@@ -455,5 +509,4 @@ type MediaInfo struct {
 	Bitrate    int64
 	VideoCodec string
 	AudioCodec string
-	Raw        string
 }
